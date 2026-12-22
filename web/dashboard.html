@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tableau de bord IoT</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --panel: #171e26;
+    --line: #2a3542;
+    --text: #d7dee6;
+    --muted: #7d8a99;
+    --ok: #3fb950;
+    --alert: #f85149;
+    --accent: #4fa3e0;
+    --packet: #f2c94c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 14px;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 14px 24px;
+    border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .status { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 0 rgba(63,185,80,.6); animation: pulse 1.5s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 8px rgba(63,185,80,0); } 100% { box-shadow: 0 0 0 0 rgba(63,185,80,0); } }
+  .counters { display: flex; gap: 22px; }
+  .counter b { display: block; font-size: 18px; color: var(--text); }
+  .counter { color: var(--muted); font-size: 12px; }
+  .progress { height: 4px; background: var(--line); }
+  .progress div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: 16px;
+    padding: 16px 24px;
+  }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  #circuit { width: 100%; height: auto; display: block; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #131a21; transition: border-color .3s; }
+  .card.alert { border-color: var(--alert); }
+  .card .top { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  .card .val { font-size: 26px; font-weight: 600; margin: 4px 0; }
+  .card.alert .val { color: var(--alert); }
+  .card canvas { width: 100%; height: 40px; display: block; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { padding: 6px 0; border-bottom: 1px solid var(--line); color: var(--alert); font-family: Consolas, monospace; font-size: 12.5px; }
+  li.none { color: var(--muted); font-family: inherit; }
+  .side { display: flex; flex-direction: column; gap: 16px; }
+  #waiting { padding: 40px; text-align: center; color: var(--muted); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Serveur IoT &mdash; Qualit&eacute; de l'air</h1>
+  <div class="counters">
+    <div class="counter">Cycle<b id="cycle">-</b></div>
+    <div class="counter">Mesures re&ccedil;ues<b id="received">0</b></div>
+    <div class="counter">Alertes<b id="alerts">0</b></div>
+  </div>
+  <div class="status"><span class="dot" id="dot"></span><span id="statusText">En attente du simulateur...</span></div>
+</header>
+<div class="progress"><div id="bar"></div></div>
+
+<main>
+  <div class="panel">
+    <h2>Circuit des capteurs</h2>
+    <svg id="circuit" viewBox="0 0 640 360"></svg>
+    <div id="waiting">Lancez le simulateur avec l'option tableau de bord web.</div>
+  </div>
+
+  <div class="side">
+    <div class="panel">
+      <h2>Statistiques du serveur</h2>
+      <table>
+        <thead><tr><th>Type</th><th>Nb</th><th>Min</th><th>Max</th><th>Moyenne</th></tr></thead>
+        <tbody id="stats"></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Derni&egrave;res alertes</h2>
+      <ul id="lastAlerts"><li class="none">Aucune alerte</li></ul>
+    </div>
+  </div>
+
+  <div class="panel" style="grid-column: 1 / -1;">
+    <h2>Capteurs</h2>
+    <div class="cards" id="cards"></div>
+  </div>
+</main>
+
+<script>
+  var history = {};
+  var lastKey = "";
+  var lastUpdate = 0;
+  var total = 0;
+  var currentCycle = 0;
+  var built = false;
+  var nodes = {};
+  var packets = [];
+  var NS = "http://www.w3.org/2000/svg";
+
+  function svgEl(name, attrs) {
+    var e = document.createElementNS(NS, name);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  function buildCircuit(sensors) {
+    var svg = document.getElementById("circuit");
+    svg.innerHTML = "";
+    nodes = {};
+    var n = sensors.length;
+    var serverX = 520, serverY = 180;
+
+    svg.appendChild(svgEl("rect", { x: serverX - 60, y: serverY - 45, width: 120, height: 90, rx: 10,
+      fill: "#1d2733", stroke: "#4fa3e0", "stroke-width": 2 }));
+    var t = svgEl("text", { x: serverX, y: serverY - 6, "text-anchor": "middle", fill: "#d7dee6", "font-size": 15, "font-weight": 600 });
+    t.textContent = "SERVER";
+    svg.appendChild(t);
+    var sub = svgEl("text", { id: "serverCount", x: serverX, y: serverY + 18, "text-anchor": "middle", fill: "#7d8a99", "font-size": 12 });
+    sub.textContent = "0 mesure";
+    svg.appendChild(sub);
+
+    for (var i = 0; i < n; i++) {
+      var s = sensors[i];
+      var y = (n === 1) ? serverY : 40 + i * (280 / (n - 1));
+      var x = 90;
+      var path = "M " + (x + 70) + " " + y + " C 330 " + y + ", 330 " + serverY + ", " + (serverX - 60) + " " + serverY;
+      var wire = svgEl("path", { d: path, fill: "none", stroke: "#2a3542", "stroke-width": 2 });
+      svg.appendChild(wire);
+
+      var box = svgEl("rect", { x: x - 70, y: y - 22, width: 140, height: 44, rx: 8,
+        fill: "#131a21", stroke: "#3fb950", "stroke-width": 1.5 });
+      svg.appendChild(box);
+      var label = svgEl("text", { x: x, y: y - 4, "text-anchor": "middle", fill: "#7d8a99", "font-size": 11 });
+      label.textContent = "#" + s.id + " " + s.type;
+      svg.appendChild(label);
+      var val = svgEl("text", { x: x, y: y + 14, "text-anchor": "middle", fill: "#d7dee6", "font-size": 14, "font-weight": 600 });
+      val.textContent = "--";
+      svg.appendChild(val);
+
+      nodes[s.id] = { box: box, val: val, wire: wire };
+    }
+    document.getElementById("waiting").style.display = "none";
+    built = true;
+  }
+
+  function sendPacket(id, alert) {
+    var node = nodes[id];
+    if (!node) return;
+    var dot = svgEl("circle", { r: 6, fill: alert ? "#f85149" : "#f2c94c" });
+    document.getElementById("circuit").appendChild(dot);
+    packets.push({ dot: dot, wire: node.wire, start: performance.now() });
+    node.wire.setAttribute("stroke", alert ? "#f85149" : "#f2c94c");
+    setTimeout(function () { node.wire.setAttribute("stroke", "#2a3542"); }, 700);
+  }
+
+  function animate(now) {
+    for (var i = packets.length - 1; i >= 0; i--) {
+      var p = packets[i];
+      var k = (now - p.start) / 700;
+      if (k >= 1) {
+        p.dot.remove();
+        packets.splice(i, 1);
+        continue;
+      }
+      var len = p.wire.getTotalLength();
+      var pt = p.wire.getPointAtLength(len * k);
+      p.dot.setAttribute("cx", pt.x);
+      p.dot.setAttribute("cy", pt.y);
+    }
+    requestAnimationFrame(animate);
+  }
+  requestAnimationFrame(animate);
+
+  function drawSpark(canvas, values, min, max, alert) {
+    var w = canvas.width = canvas.clientWidth * 2;
+    var h = canvas.height = 80;
+    var ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, w, h);
+    if (values.length < 2) return;
+    ctx.strokeStyle = alert ? "#f85149" : "#4fa3e0";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (var i = 0; i < values.length; i++) {
+      var x = i * (w / (Math.max(values.length, 10) - 1));
+      var r = (max > min) ? (values[i] - min) / (max - min) : 0.5;
+      var y = h - 6 - r * (h - 12);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  function renderCards(sensors) {
+    var box = document.getElementById("cards");
+    for (var i = 0; i < sensors.length; i++) {
+      var s = sensors[i];
+      var card = document.getElementById("card" + s.id);
+      if (!card) {
+        card = document.createElement("div");
+        card.className = "card";
+        card.id = "card" + s.id;
+        card.innerHTML = '<div class="top"><span>#' + s.id + ' ' + s.type + '</span><span class="st"></span></div>'
+          + '<div class="val"></div><canvas></canvas>';
+        box.appendChild(card);
+      }
+      var waiting = (s.value === "--");
+      card.className = "card" + (s.alert ? " alert" : "");
+      card.querySelector(".val").textContent = waiting ? "--" : (s.value + (s.unit ? " " + s.unit : ""));
+      card.querySelector(".st").textContent = waiting ? "en attente" : (s.alert ? "ALERTE" : "OK");
+      card.querySelector(".st").style.color = waiting ? "#7d8a99" : (s.alert ? "#f85149" : "#3fb950");
+      drawSpark(card.querySelector("canvas"), history[s.id] || [], s.min, s.max, s.alert);
+    }
+  }
+
+  function updateDashboard(d) {
+    var key = d.cycle + "|" + d.date;
+    if (key === lastKey) return;
+    lastKey = key;
+    lastUpdate = Date.now();
+    total = d.total;
+    currentCycle = d.cycle;
+
+    if (!built || Object.keys(nodes).length !== d.sensors.length) buildCircuit(d.sensors);
+
+    document.getElementById("cycle").textContent = d.cycle + " / " + d.total;
+    document.getElementById("received").textContent = d.received;
+    document.getElementById("alerts").textContent = d.alerts;
+    document.getElementById("bar").style.width = (100 * d.cycle / d.total) + "%";
+    document.getElementById("serverCount").textContent = d.received + " mesures";
+
+    for (var i = 0; i < d.sensors.length; i++) {
+      var s = d.sensors[i];
+      var node = nodes[s.id];
+      if (s.value !== "--") {
+        node.val.textContent = s.value + (s.unit ? " " + s.unit : "");
+        node.box.setAttribute("stroke", s.alert ? "#f85149" : "#3fb950");
+      }
+      if (s.sent) {
+        if (!history[s.id]) history[s.id] = [];
+        history[s.id].push(s.number);
+        if (history[s.id].length > 30) history[s.id].shift();
+        sendPacket(s.id, s.alert);
+      }
+    }
+    renderCards(d.sensors);
+
+    var rows = "";
+    for (var j = 0; j < d.stats.length; j++) {
+      var st = d.stats[j];
+      rows += "<tr><td>" + st.type + "</td><td>" + st.count + "</td><td>" + st.min.toFixed(1)
+        + "</td><td>" + st.max.toFixed(1) + "</td><td>" + st.avg.toFixed(1) + "</td></tr>";
+    }
+    document.getElementById("stats").innerHTML = rows;
+
+    var list = document.getElementById("lastAlerts");
+    if (d.lastAlerts.length === 0) {
+      list.innerHTML = '<li class="none">Aucune alerte</li>';
+    } else {
+      list.innerHTML = "";
+      for (var a = 0; a < d.lastAlerts.length; a++) {
+        var li = document.createElement("li");
+        li.textContent = d.lastAlerts[a];
+        list.appendChild(li);
+      }
+    }
+  }
+
+  function refreshStatus() {
+    var dot = document.getElementById("dot");
+    var text = document.getElementById("statusText");
+    var age = Date.now() - lastUpdate;
+    if (lastUpdate !== 0 && age < 2500) {
+      dot.className = "dot live";
+      text.textContent = "En direct";
+    } else if (lastUpdate !== 0 && currentCycle >= total) {
+      dot.className = "dot";
+      text.textContent = "Simulation terminee";
+    } else {
+      dot.className = "dot";
+      text.textContent = "En attente du simulateur...";
+    }
+  }
+
+  function poll() {
+    var old = document.getElementById("dataScript");
+    if (old) old.remove();
+    var s = document.createElement("script");
+    s.id = "dataScript";
+    s.src = "data.js?t=" + Date.now();
+    document.body.appendChild(s);
+    refreshStatus();
+  }
+
+  setInterval(poll, 500);
+  poll();
+</script>
+</body>
+</html>

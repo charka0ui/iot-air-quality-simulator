@@ -1,0 +1,31 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Smoke test (10 cycles, text mode, no web dashboard)
+        shell: bash
+        run: |
+          cd build
+          printf '1\nn\n10\n' | ./simulator || printf '1\nn\n10\n' | ./Release/simulator.exe
+          test -f Temperature_log.csv
+          test -f server_state.log
+          echo "Log files were produced."
